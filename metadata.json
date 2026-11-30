@@ -1,0 +1,6 @@
+{
+  "name": "MyatoMusic",
+  "description": "Aplicativo profissional de reprodução de música offline com temática The Boxer e sistema de temas de animes, equalizador e efeitos reverb.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
