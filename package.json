@@ -1,0 +1,21 @@
+{
+  "name": "myatomusic",
+  "version": "1.0.0",
+  "description": "MyatoMusic — Anime Edition (Native Kotlin Android Music Player)",
+  "main": "index.js",
+  "scripts": {
+    "build": "./gradlew assembleRelease",
+    "build:debug": "./gradlew assembleDebug",
+    "test": "./gradlew test"
+  },
+  "keywords": [
+    "android",
+    "music-player",
+    "kotlin",
+    "jetpack-compose",
+    "myatomusic"
+  ],
+  "author": "MyatoDev",
+  "license": "Apache-2.0",
+  "private": true
+}
