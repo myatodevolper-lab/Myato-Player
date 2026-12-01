@@ -137,7 +137,13 @@ Para que o GitHub Actions gere releases oficiais assinadas automaticamente, adic
 | `MYATOMUSIC_KEY_ALIAS` | Alias da chave de assinatura |
 | `MYATOMUSIC_KEY_PASSWORD` | Senha do Alias da chave |
 
-> **Nota:** Se as secrets ainda não estiverem configuradas, o workflow gerará automaticamente o APK com assinatura de desenvolvimento para testes.
+> **Nota:** Se as secrets ainda não estiverem configuradas, o workflow não falhará: ele compilará o APK Release não assinado (`MyatoMusic-unsigned-test.apk`) apenas como artefato de teste no GitHub Actions, sem publicá-lo como atualização oficial nas Releases.
+>
+> Caso ainda não possua uma keystore de produção, gere-a **apenas uma vez** localmente (nunca no repositório):
+> ```bash
+> keytool -genkey -v -keystore myatomusic-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+> base64 -w 0 myatomusic-release.jks
+> ```
 
 ### 4. Publicar uma Nova Versão
 Crie uma nova tag git e envie para o repositório:

@@ -188,47 +188,48 @@ jobs:
           KEYSTORE_TARGET="${RUNNER_TEMP}/my-upload-key.jks"
 
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
-            echo "Secrets de produção encontrados. Preparando Keystore oficial..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TARGET"
+            echo "OPÇÃO A: Secrets de Keystore detectados. Configurando assinatura oficial de produção..."
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_TARGET"
 
             EFFECTIVE_KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
             EFFECTIVE_ALIAS="${KEY_ALIAS:-upload}"
 
-            # O app/build.gradle.kts usa alias 'upload'. Se o secret usar outro alias, mapeia na cópia temporária.
+            # O app/build.gradle.kts utiliza alias 'upload'. Se o secret usar outro alias, mapeia apenas na cópia temporária do runner.
             if ! keytool -list -keystore "$KEYSTORE_TARGET" -storepass "$KEYSTORE_PASSWORD" -alias "upload" >/dev/null 2>&1; then
-              echo "Mapeando alias '${EFFECTIVE_ALIAS}' para 'upload' na cópia temporária de build..."
+              echo "Mapeando alias da keystore para 'upload' na cópia temporária de build..."
               keytool -changealias \
                 -keystore "$KEYSTORE_TARGET" \
                 -storepass "$KEYSTORE_PASSWORD" \
                 -alias "$EFFECTIVE_ALIAS" \
                 -destalias "upload" \
-                -keypass "$EFFECTIVE_KEY_PASS"
+                -keypass "$EFFECTIVE_KEY_PASS" >/dev/null
             fi
 
             echo "KEYSTORE_PATH=${KEYSTORE_TARGET}" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${EFFECTIVE_KEY_PASS}" >> "$GITHUB_ENV"
+            echo "is_production_signed=true" >> "$GITHUB_OUTPUT"
             echo "signing_mode=production" >> "$GITHUB_OUTPUT"
             echo "signing_label=Assinatura Oficial de Produção (GitHub Secrets)" >> "$GITHUB_OUTPUT"
-          elif [ -f "debug.keystore.base64" ]; then
-            echo "AVISO: Secrets MYATOMUSIC_KEYSTORE_* ainda não configurados."
-            echo "Usando keystore determinística de desenvolvimento para compilação Release instalável (mesma assinatura entre atualizações)."
-            base64 --decode debug.keystore.base64 > "$KEYSTORE_TARGET"
-            keytool -changealias \
-              -keystore "$KEYSTORE_TARGET" \
-              -storepass "android" \
-              -alias "androiddebugkey" \
-              -destalias "upload" \
-              -keypass "android"
-
-            echo "KEYSTORE_PATH=${KEYSTORE_TARGET}" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
-            echo "signing_mode=fallback" >> "$GITHUB_OUTPUT"
-            echo "signing_label=Assinatura Temporária de Teste (Configure os Secrets para Produção)" >> "$GITHUB_OUTPUT"
+            echo "artifact_file=MyatoMusic.apk" >> "$GITHUB_OUTPUT"
           else
-            echo "ERRO: Nenhuma keystore disponível para assinatura de Release!"
-            exit 1
+            echo "OPÇÃO B: Keystore de produção ainda não configurada nos GitHub Secrets."
+            echo "Gerando compilação Release NÃO ASSINADA apenas para validação e teste (não será publicada em Releases)."
+
+            printf '%s\n' \
+              'allprojects { proj ->' \
+              '    proj.afterEvaluate {' \
+              '        if (proj.plugins.hasPlugin("com.android.application")) {' \
+              '            proj.android.buildTypes.release.signingConfig = null' \
+              '            println "[CI Opção B] Build Release configurado sem assinatura de publicação (aguardando Secrets)."' \
+              '        }' \
+              '    }' \
+              '}' > "${RUNNER_TEMP}/unsigned-release.init.gradle"
+
+            echo "is_production_signed=false" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=unsigned" >> "$GITHUB_OUTPUT"
+            echo "signing_label=Release NÃO ASSINADA (Teste de Compilação — Sem Secrets de Produção)" >> "$GITHUB_OUTPUT"
+            echo "artifact_file=MyatoMusic-unsigned-test.apk" >> "$GITHUB_OUTPUT"
           fi
 
       - name: 7. Executar Testes e Compilar Release APK
@@ -237,13 +238,24 @@ jobs:
           ./gradlew :app:testDebugUnitTest --stacktrace
 
           echo "=== COMPILANDO MYATOMUSIC RELEASE APK (UNIVERSAL) ==="
-          ./gradlew :app:assembleRelease --stacktrace
+          if [ "${{ steps.signing_setup.outputs.is_production_signed }}" = "true" ]; then
+            ./gradlew :app:assembleRelease --stacktrace
+          else
+            ./gradlew :app:assembleRelease --init-script "${RUNNER_TEMP}/unsigned-release.init.gradle" --stacktrace
+          fi
 
       - name: 8. Validar APK e Gerar Checksum SHA-256
         id: apk_verify
         run: |
           echo "=== VALIDANDO APK GERADO ==="
-          APK_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name "*.apk" | head -n 1 || true)
+          IS_SIGNED="${{ steps.signing_setup.outputs.is_production_signed }}"
+          OUT_NAME="${{ steps.signing_setup.outputs.artifact_file }}"
+
+          if [ "$IS_SIGNED" = "true" ]; then
+            APK_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name "*.apk" ! -name "*unsigned*" | head -n 1 || true)
+          else
+            APK_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name "*.apk" | head -n 1 || true)
+          fi
 
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "ERRO CRÍTICO: Arquivo APK de release não encontrado em app/build/outputs/apk/release!"
@@ -259,34 +271,48 @@ jobs:
             exit 1
           fi
 
-          # Validar assinatura do APK com apksigner
-          if command -v apksigner >/dev/null 2>&1; then
-            echo "Verificando integridade da assinatura digital via apksigner..."
-            apksigner verify --verbose "$APK_SRC"
+          if [ "$IS_SIGNED" = "true" ]; then
+            if command -v apksigner >/dev/null 2>&1; then
+              echo "Verificando integridade da assinatura digital via apksigner..."
+              apksigner verify --verbose "$APK_SRC"
+            fi
+          else
+            echo "AVISO: APK gerado no modo NÃO ASSINADO ($OUT_NAME). Publicação em GitHub Releases será ignorada."
           fi
 
           mkdir -p release-artifacts
-          cp "$APK_SRC" release-artifacts/MyatoMusic.apk
+          cp "$APK_SRC" "release-artifacts/${OUT_NAME}"
 
           cd release-artifacts
-          sha256sum MyatoMusic.apk > MyatoMusic.apk.sha256
-          SHA256_HASH=$(awk '{print $1}' MyatoMusic.apk.sha256)
+          sha256sum "${OUT_NAME}" > "${OUT_NAME}.sha256"
+          SHA256_HASH=$(awk '{print $1}' "${OUT_NAME}.sha256")
 
           echo "apk_size=${APK_SIZE_HR}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256_HASH}" >> "$GITHUB_OUTPUT"
-          echo "=== VALIDAÇÃO CONCLUÍDA: MyatoMusic.apk (${APK_SIZE_HR}) | SHA-256: ${SHA256_HASH} ==="
+          echo "=== VALIDAÇÃO CONCLUÍDA: ${OUT_NAME} (${APK_SIZE_HR}) | SHA-256: ${SHA256_HASH} ==="
+
+          {
+            echo "## 🥊 MyatoMusic — Resumo do Build Release (${{ steps.release_meta.outputs.tag_name }})"
+            echo "- **Arquivo:** \`${OUT_NAME}\` (${APK_SIZE_HR})"
+            echo "- **Assinatura:** ${{ steps.signing_setup.outputs.signing_label }}"
+            echo "- **SHA-256:** \`${SHA256_HASH}\`"
+            if [ "$IS_SIGNED" != "true" ]; then
+              echo ""
+              echo "> ⚠️ **Ação necessária para publicar Releases assinadas:** Configure os Secrets \`MYATOMUSIC_KEYSTORE_BASE64\`, \`MYATOMUSIC_KEYSTORE_PASSWORD\`, \`MYATOMUSIC_KEY_ALIAS\` e \`MYATOMUSIC_KEY_PASSWORD\` em *Settings > Secrets and variables > Actions*."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 9. Publicar Artefato no GitHub Actions
         uses: actions/upload-artifact@v6
         with:
-          name: MyatoMusic-APK-${{ steps.release_meta.outputs.tag_name }}
+          name: MyatoMusic-APK-${{ steps.signing_setup.outputs.signing_mode }}-${{ steps.release_meta.outputs.tag_name }}
           path: |
-            release-artifacts/MyatoMusic.apk
-            release-artifacts/MyatoMusic.apk.sha256
+            release-artifacts/${{ steps.signing_setup.outputs.artifact_file }}
+            release-artifacts/${{ steps.signing_setup.outputs.artifact_file }}.sha256
           if-no-files-found: error
 
       - name: 10. Publicar Nova Versão no GitHub Releases
-        if: github.event_name == 'push' || github.event.inputs.create_release == true
+        if: steps.signing_setup.outputs.is_production_signed == 'true' && (github.event_name == 'push' || github.event.inputs.create_release == true)
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release_meta.outputs.tag_name }}
