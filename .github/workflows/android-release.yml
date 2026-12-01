@@ -42,30 +42,42 @@ jobs:
       - name: 3. Configurar Android SDK, Build Tools e Licenças
         run: |
           echo "=== CONFIGURANDO ANDROID SDK ==="
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_DIR" ]; then
-            SDK_DIR="$HOME/android-sdk"
-            mkdir -p "$SDK_DIR"
-          fi
+          ENV_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
 
-          # Garantir permissão de escrita para o usuário do runner (licenças e auto-download do AGP)
-          if [ ! -w "$SDK_DIR" ]; then
-            sudo chown -R "$(whoami):$(id -gn)" "$SDK_DIR" || true
-          fi
-
-          # Localizar ou instalar Android Command-line Tools (sdkmanager)
+          # 1. Localizar sdkmanager já disponível no ambiente sem alterar permissões de diretórios protegidos
           SDKMANAGER_BIN=""
-          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER_BIN="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-          else
-            FOUND_BIN=$(find "$SDK_DIR" -maxdepth 4 -type f -name "sdkmanager" 2>/dev/null | head -n 1 || true)
+          for candidate in \
+            "${ENV_SDK}/cmdline-tools/latest/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER_BIN="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER_BIN" ] && [ -d "$ENV_SDK" ]; then
+            FOUND_BIN=$(find "$ENV_SDK" -maxdepth 4 -type f -name "sdkmanager" -perm /111 2>/dev/null | head -n 1 || true)
             if [ -n "$FOUND_BIN" ] && [ -x "$FOUND_BIN" ]; then
               SDKMANAGER_BIN="$FOUND_BIN"
             fi
           fi
 
+          # 2. Usar o SDK do ambiente somente se ele e seus subdiretórios-chave forem graváveis; caso contrário usar diretório do usuário
+          if [ -d "$ENV_SDK" ] && [ -w "$ENV_SDK" ] && \
+             { [ ! -d "$ENV_SDK/licenses" ] || [ -w "$ENV_SDK/licenses" ]; } && \
+             { [ ! -d "$ENV_SDK/platforms" ] || [ -w "$ENV_SDK/platforms" ]; } && \
+             { [ ! -d "$ENV_SDK/build-tools" ] || [ -w "$ENV_SDK/build-tools" ]; }; then
+            SDK_DIR="$ENV_SDK"
+            echo "Usando Android SDK gravável do ambiente: $SDK_DIR"
+          else
+            SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$SDK_DIR"
+            echo "SDK do ambiente é protegido/somente-leitura. Usando diretório gravável do usuário: $SDK_DIR"
+          fi
+
+          # 3. Somente instalar cmdline-tools em diretório do usuário se não houver sdkmanager executável no runner
           if [ -z "$SDKMANAGER_BIN" ]; then
-            echo "sdkmanager não encontrado. Baixando Android Command-line Tools oficial..."
+            echo "sdkmanager não encontrado no ambiente. Instalando Android Command-line Tools em $SDK_DIR..."
             mkdir -p "$SDK_DIR/cmdline-tools"
             curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
             unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-unpack
@@ -73,29 +85,49 @@ jobs:
             mv /tmp/cmdline-unpack/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
             rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-unpack
             SDKMANAGER_BIN="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            chmod +x "$SDKMANAGER_BIN"
           fi
 
-          chmod +x "$SDKMANAGER_BIN"
+          # 4. Validar que sdkmanager está acessível e executável
+          if [ ! -x "$SDKMANAGER_BIN" ]; then
+            echo "ERRO: sdkmanager não está acessível ou executável em: $SDKMANAGER_BIN"
+            exit 1
+          fi
+          echo "sdkmanager validado: $SDKMANAGER_BIN (versão: $("$SDKMANAGER_BIN" --version 2>/dev/null || echo 'ok'))"
+
+          # 5. Exportar ANDROID_HOME, ANDROID_SDK_ROOT e PATH
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           echo "$(dirname "$SDKMANAGER_BIN")" >> "$GITHUB_PATH"
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
           echo "$SDK_DIR/build-tools/36.0.0" >> "$GITHUB_PATH"
 
-          echo "Aceitando licenças do Android SDK automaticamente..."
+          # 6. Aceitar licenças do Android SDK somente se necessário
           mkdir -p "$SDK_DIR/licenses"
-          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+          if [ ! -f "$SDK_DIR/licenses/android-sdk-license" ] || [ ! -f "$SDK_DIR/licenses/android-sdk-preview-license" ]; then
+            echo "Aceitando licenças do Android SDK em $SDK_DIR/licenses..."
+            set +o pipefail
+            yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --licenses >/dev/null
+            set -o pipefail
+          else
+            echo "Licenças do Android SDK já aceitas."
+          fi
 
-          echo "Instalando platform-tools, build-tools 36.0.0 e plataformas Android 36..."
-          "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --install \
-            "platform-tools" \
-            "build-tools;36.0.0" \
-            "platforms;android-36"
+          # 7. Instalar apenas os componentes necessários que ainda não estão presentes
+          PKGS_TO_INSTALL=()
+          [ -d "$SDK_DIR/platform-tools" ] || PKGS_TO_INSTALL+=("platform-tools")
+          [ -d "$SDK_DIR/build-tools/36.0.0" ] || PKGS_TO_INSTALL+=("build-tools;36.0.0")
+          [ -d "$SDK_DIR/platforms/android-36" ] || PKGS_TO_INSTALL+=("platforms;android-36")
+          [ -d "$SDK_DIR/platforms/android-36.1" ] || PKGS_TO_INSTALL+=("platforms;android-36.1")
 
-          "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || \
-            echo "Aviso: android-36.1 será resolvido automaticamente pelo AGP 9.1.1 durante o Gradle build."
+          if [ ${#PKGS_TO_INSTALL[@]} -gt 0 ]; then
+            echo "Instalando componentes ausentes do Android SDK: ${PKGS_TO_INSTALL[*]}"
+            "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --install "${PKGS_TO_INSTALL[@]}"
+          else
+            echo "Todos os componentes obrigatórios do Android SDK já estão disponíveis em $SDK_DIR."
+          fi
 
-          echo "SDK configurado em: $SDK_DIR"
+          echo "Android SDK pronto em: $SDK_DIR"
           ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools"
 
       - name: 4. Configurar Gradle
@@ -115,7 +147,9 @@ jobs:
             exit 1
           fi
 
-          chmod +x gradlew
+          if [ ! -x "./gradlew" ]; then
+            chmod +x ./gradlew
+          fi
           ./gradlew --version
 
           # Estratégia de versionamento automático preservando histórico de releases
