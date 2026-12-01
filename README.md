@@ -19,7 +19,7 @@
 ---
 
 <p align="center">
-  <a href="https://github.com/myatodev/myatomusic/releases/latest/download/MyatoMusic.apk">
+  <a href="https://github.com/myatodev/myatomusic/releases/latest/download/MyatoMusic-release.apk">
     <img src="https://img.shields.io/badge/📥%20BAIXAR%20MYATOMUSIC%20APK-E50914?style=for-the-badge&logo=android&logoColor=white" alt="Baixar APK" />
   </a>
   &nbsp;&nbsp;&nbsp;&nbsp;
@@ -137,9 +137,11 @@ Para que o GitHub Actions gere releases oficiais assinadas automaticamente, adic
 | `MYATOMUSIC_KEY_ALIAS` | Alias da chave de assinatura |
 | `MYATOMUSIC_KEY_PASSWORD` | Senha do Alias da chave |
 
-> **Nota:** Se as secrets ainda não estiverem configuradas, o workflow não falhará: ele compilará o APK Release não assinado (`MyatoMusic-unsigned-test.apk`) apenas como artefato de teste no GitHub Actions, sem publicá-lo como atualização oficial nas Releases.
+> **Nota:** O workflow nunca gera APKs sem assinatura:
+> - **APK de Teste (`MyatoMusic-debug.apk`):** Sempre compilado e assinado automaticamente para testes instaláveis via artefato do GitHub Actions.
+> - **APK Oficial (`MyatoMusic-release.apk`):** Compilado, assinado com sua Keystore permanente e publicado no GitHub Releases assim que os 4 Secrets acima estiverem configurados.
 >
-> Caso ainda não possua uma keystore de produção, gere-a **apenas uma vez** localmente (nunca no repositório):
+> Caso ainda não possua uma keystore permanente de produção, gere-a **apenas uma vez** localmente (nunca envie o `.jks` para o repositório):
 > ```bash
 > keytool -genkey -v -keystore myatomusic-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
 > base64 -w 0 myatomusic-release.jks
@@ -151,13 +153,13 @@ Crie uma nova tag git e envie para o repositório:
 git tag v1.0.1
 git push origin v1.0.1
 ```
-O workflow do GitHub Actions será disparado, compilará o aplicativo, gerará o checksum SHA-256 e publicará o arquivo `MyatoMusic.apk` automaticamente no GitHub Releases!
+O workflow do GitHub Actions será disparado, compilará o aplicativo, validará assinatura e certificado com `apksigner`, gerará o checksum SHA-256 e publicará o arquivo `MyatoMusic-release.apk` automaticamente no GitHub Releases!
 
 ---
 
 ## 📱 Instalação no Dispositivo Android
 
-1. Baixe o arquivo [`MyatoMusic.apk`](https://github.com/myatodev/myatomusic/releases/latest/download/MyatoMusic.apk) diretamente da [versão mais recente no GitHub Releases](https://github.com/myatodev/myatomusic/releases/latest).
+1. Baixe o arquivo [`MyatoMusic-release.apk`](https://github.com/myatodev/myatomusic/releases/latest/download/MyatoMusic-release.apk) diretamente da [versão mais recente no GitHub Releases](https://github.com/myatodev/myatomusic/releases/latest).
 2. Abra o arquivo `.apk` baixado no gerenciador de arquivos do celular.
 3. Se solicitado, autorize a instalação de fontes desconhecidas para o navegador ou gerenciador de arquivos.
 4. Toque em **Instalar** e aproveite sua experiência musical com os melhores temas de anime!

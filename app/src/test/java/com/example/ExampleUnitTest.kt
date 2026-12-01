@@ -57,7 +57,7 @@ class ExampleUnitTest {
 
     @Test
     fun testAppUpdateManagerConstants() {
-        assertTrue(AppUpdateManager.DIRECT_APK_DOWNLOAD_URL.endsWith("MyatoMusic.apk"))
+        assertTrue(AppUpdateManager.DIRECT_APK_DOWNLOAD_URL.endsWith("MyatoMusic-release.apk"))
         assertTrue(AppUpdateManager.GITHUB_REPO == "myatomusic")
     }
 }

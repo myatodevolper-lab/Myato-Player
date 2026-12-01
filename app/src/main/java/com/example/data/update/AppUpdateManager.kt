@@ -28,7 +28,7 @@ object AppUpdateManager {
     const val GITHUB_OWNER = "myatodev"
     const val GITHUB_REPO = "myatomusic"
     const val RELEASES_PAGE_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases"
-    const val DIRECT_APK_DOWNLOAD_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest/download/MyatoMusic.apk"
+    const val DIRECT_APK_DOWNLOAD_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest/download/MyatoMusic-release.apk"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
