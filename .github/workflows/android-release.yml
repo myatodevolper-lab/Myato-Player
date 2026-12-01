@@ -10,11 +10,11 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: 'Tag de Versão (ex: v1.0.0)'
+        description: 'Tag de Versão opcional (ex: v1.0.5)'
         required: false
-        default: 'v1.0.0'
+        default: ''
       create_release:
-        description: 'Publicar no GitHub Releases?'
+        description: 'Publicar automaticamente no GitHub Releases?'
         required: true
         type: boolean
         default: true
@@ -29,133 +29,231 @@ jobs:
 
     steps:
       - name: 1. Checkout do Repositório
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - name: 2. Configurar Java JDK 17
-        uses: actions/setup-java@v4
+      - name: 2. Configurar Java JDK 21
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17'
-          cache: 'gradle'
+          java-version: '21'
 
-      - name: 3. Configurar Android SDK
-        uses: android-actions/setup-android@v3
+      - name: 3. Configurar Android SDK, Build Tools e Licenças
+        run: |
+          echo "=== CONFIGURANDO ANDROID SDK ==="
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$SDK_DIR"
+          fi
+
+          # Garantir permissão de escrita para o usuário do runner (licenças e auto-download do AGP)
+          if [ ! -w "$SDK_DIR" ]; then
+            sudo chown -R "$(whoami):$(id -gn)" "$SDK_DIR" || true
+          fi
+
+          # Localizar ou instalar Android Command-line Tools (sdkmanager)
+          SDKMANAGER_BIN=""
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER_BIN="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          else
+            FOUND_BIN=$(find "$SDK_DIR" -maxdepth 4 -type f -name "sdkmanager" 2>/dev/null | head -n 1 || true)
+            if [ -n "$FOUND_BIN" ] && [ -x "$FOUND_BIN" ]; then
+              SDKMANAGER_BIN="$FOUND_BIN"
+            fi
+          fi
+
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            echo "sdkmanager não encontrado. Baixando Android Command-line Tools oficial..."
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-unpack
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            mv /tmp/cmdline-unpack/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-unpack
+            SDKMANAGER_BIN="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          chmod +x "$SDKMANAGER_BIN"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER_BIN")" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/build-tools/36.0.0" >> "$GITHUB_PATH"
+
+          echo "Aceitando licenças do Android SDK automaticamente..."
+          mkdir -p "$SDK_DIR/licenses"
+          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+
+          echo "Instalando platform-tools, build-tools 36.0.0 e plataformas Android 36..."
+          "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --install \
+            "platform-tools" \
+            "build-tools;36.0.0" \
+            "platforms;android-36"
+
+          "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || \
+            echo "Aviso: android-36.1 será resolvido automaticamente pelo AGP 9.1.1 durante o Gradle build."
+
+          echo "SDK configurado em: $SDK_DIR"
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools"
 
       - name: 4. Configurar Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v6
 
-      - name: 5. Verificação de Arquitetura & Dependências
+      - name: 5. Verificar Projeto, Gradle Wrapper e Versão
+        id: release_meta
         run: |
-          echo "=== AUDITORIA DO AMBIENTE ==="
-          echo "Verificando se o projeto é Nativo Android ou Híbrido Capacitor..."
-          if [ -f "capacitor.config.json" ] || [ -f "capacitor.config.ts" ]; then
-            echo "Projeto híbrido detectado. Sincronizando Capacitor..."
-            npm install
-            npx cap sync android
-          else
-            echo "Projeto 100% Nativo Android (Kotlin + Jetpack Compose) detectado."
-            echo "Capacitor não é necessário para este projeto nativo com efeitos DSP e Room."
-          fi
-          
-          # Garantir symlink da pasta android para compatibilidade de caminhos
-          if [ ! -d "android" ] && [ ! -L "android" ]; then
-            ln -s . android
-            echo "Symlink 'android -> .' criado para compatibilidade."
-          fi
-
-          # Garantir permissão de execução do Gradle Wrapper
-          chmod +x gradlew
-
-      - name: 6. Configurar Assinatura (Keystore)
-        env:
-          KEYSTORE_BASE64: ${{ secrets.MYATOMUSIC_KEYSTORE_BASE64 }}
-        run: |
-          echo "=== CONFIGURAÇÃO DE ASSINATURA ==="
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Secrets detectados! Decodificando Keystore de produção..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> $GITHUB_ENV
-            echo "STORE_PASSWORD=${{ secrets.MYATOMUSIC_KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
-            echo "KEY_ALIAS=${{ secrets.MYATOMUSIC_KEY_ALIAS }}" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=${{ secrets.MYATOMUSIC_KEY_PASSWORD }}" >> $GITHUB_ENV
-            echo "HAS_RELEASE_KEY=true" >> $GITHUB_ENV
-            echo "Assinatura de Produção habilitada com sucesso."
-          else
-            echo "AVISO: Segredos MYATOMUSIC_KEYSTORE_* não configurados no repositório."
-            echo "Gerando compilação de teste funcional e instalável com chave de desenvolvimento..."
-            echo "HAS_RELEASE_KEY=false" >> $GITHUB_ENV
-          fi
-
-      - name: 7. Compilar APK do MyatoMusic
-        run: |
-          echo "=== INICIANDO COMPILAÇÃO GRADLE ==="
-          if [ "$HAS_RELEASE_KEY" = "true" ]; then
-            echo "Executando :app:assembleRelease..."
-            ./gradlew :app:assembleRelease --stacktrace
-            APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          else
-            echo "Executando :app:assembleDebug..."
-            ./gradlew :app:assembleDebug --stacktrace
-            APK_SRC=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          fi
-
-          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
-            echo "ERRO CRÍTICO: Nenhum arquivo APK foi gerado pela compilação!"
+          echo "=== AUDITORIA DO PROJETO NATIVO ANDROID ==="
+          if [ ! -f "settings.gradle.kts" ] || [ ! -f "app/build.gradle.kts" ]; then
+            echo "ERRO: Arquivos de configuração Gradle não encontrados!"
             exit 1
           fi
 
-          echo "APK gerado na origem: $APK_SRC"
-          APK_SIZE=$(ls -lh "$APK_SRC" | awk '{print $5}')
-          echo "Tamanho do arquivo: $APK_SIZE"
+          if [ ! -f "gradlew" ]; then
+            echo "ERRO: Gradle Wrapper (gradlew) não encontrado na raiz!"
+            exit 1
+          fi
 
-          # Preparar diretório final de artefatos
+          chmod +x gradlew
+          ./gradlew --version
+
+          # Estratégia de versionamento automático preservando histórico de releases
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.version_tag }}" ]; then
+            RAW_TAG="${{ github.event.inputs.version_tag }}"
+            TAG_NAME="v${RAW_TAG#v}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            RAW_TAG="${GITHUB_REF#refs/tags/}"
+            TAG_NAME="v${RAW_TAG#v}"
+          else
+            TAG_NAME="v1.0.${{ github.run_number }}"
+          fi
+
+          APP_VERSION_NAME="${TAG_NAME#v}"
+          APP_VERSION_CODE="${{ github.run_number }}"
+          BUILD_DATE=$(date -u +"%d/%m/%Y %H:%M UTC")
+
+          echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${APP_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${APP_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+
+          echo "Versão definida: ${TAG_NAME} (versionCode=${APP_VERSION_CODE}, versionName=${APP_VERSION_NAME})"
+
+      - name: 6. Configurar Assinatura de Release (Keystore)
+        id: signing_setup
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MYATOMUSIC_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.MYATOMUSIC_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.MYATOMUSIC_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.MYATOMUSIC_KEY_PASSWORD }}
+        run: |
+          echo "=== CONFIGURAÇÃO DE ASSINATURA RELEASE ==="
+          KEYSTORE_TARGET="${RUNNER_TEMP}/my-upload-key.jks"
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "Secrets de produção encontrados. Preparando Keystore oficial..."
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TARGET"
+
+            EFFECTIVE_KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            EFFECTIVE_ALIAS="${KEY_ALIAS:-upload}"
+
+            # O app/build.gradle.kts usa alias 'upload'. Se o secret usar outro alias, mapeia na cópia temporária.
+            if ! keytool -list -keystore "$KEYSTORE_TARGET" -storepass "$KEYSTORE_PASSWORD" -alias "upload" >/dev/null 2>&1; then
+              echo "Mapeando alias '${EFFECTIVE_ALIAS}' para 'upload' na cópia temporária de build..."
+              keytool -changealias \
+                -keystore "$KEYSTORE_TARGET" \
+                -storepass "$KEYSTORE_PASSWORD" \
+                -alias "$EFFECTIVE_ALIAS" \
+                -destalias "upload" \
+                -keypass "$EFFECTIVE_KEY_PASS"
+            fi
+
+            echo "KEYSTORE_PATH=${KEYSTORE_TARGET}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${EFFECTIVE_KEY_PASS}" >> "$GITHUB_ENV"
+            echo "signing_mode=production" >> "$GITHUB_OUTPUT"
+            echo "signing_label=Assinatura Oficial de Produção (GitHub Secrets)" >> "$GITHUB_OUTPUT"
+          elif [ -f "debug.keystore.base64" ]; then
+            echo "AVISO: Secrets MYATOMUSIC_KEYSTORE_* ainda não configurados."
+            echo "Usando keystore determinística de desenvolvimento para compilação Release instalável (mesma assinatura entre atualizações)."
+            base64 --decode debug.keystore.base64 > "$KEYSTORE_TARGET"
+            keytool -changealias \
+              -keystore "$KEYSTORE_TARGET" \
+              -storepass "android" \
+              -alias "androiddebugkey" \
+              -destalias "upload" \
+              -keypass "android"
+
+            echo "KEYSTORE_PATH=${KEYSTORE_TARGET}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "signing_mode=fallback" >> "$GITHUB_OUTPUT"
+            echo "signing_label=Assinatura Temporária de Teste (Configure os Secrets para Produção)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ERRO: Nenhuma keystore disponível para assinatura de Release!"
+            exit 1
+          fi
+
+      - name: 7. Executar Testes e Compilar Release APK
+        run: |
+          echo "=== EXECUTANDO TESTES UNITÁRIOS ==="
+          ./gradlew :app:testDebugUnitTest --stacktrace
+
+          echo "=== COMPILANDO MYATOMUSIC RELEASE APK (UNIVERSAL) ==="
+          ./gradlew :app:assembleRelease --stacktrace
+
+      - name: 8. Validar APK e Gerar Checksum SHA-256
+        id: apk_verify
+        run: |
+          echo "=== VALIDANDO APK GERADO ==="
+          APK_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name "*.apk" | head -n 1 || true)
+
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "ERRO CRÍTICO: Arquivo APK de release não encontrado em app/build/outputs/apk/release!"
+            exit 1
+          fi
+
+          APK_BYTES=$(stat -c%s "$APK_SRC")
+          APK_SIZE_HR=$(ls -lh "$APK_SRC" | awk '{print $5}')
+          echo "APK encontrado: $APK_SRC ($APK_SIZE_HR / $APK_BYTES bytes)"
+
+          if [ "$APK_BYTES" -lt 1048576 ]; then
+            echo "ERRO CRÍTICO: O arquivo APK está vazio ou corrompido ($APK_BYTES bytes)!"
+            exit 1
+          fi
+
+          # Validar assinatura do APK com apksigner
+          if command -v apksigner >/dev/null 2>&1; then
+            echo "Verificando integridade da assinatura digital via apksigner..."
+            apksigner verify --verbose "$APK_SRC"
+          fi
+
           mkdir -p release-artifacts
           cp "$APK_SRC" release-artifacts/MyatoMusic.apk
 
-          # Garantir presença no caminho esperado pelo usuário
-          mkdir -p android/app/build/outputs/apk/release
-          cp "$APK_SRC" android/app/build/outputs/apk/release/app-release.apk 2>/dev/null || true
-          mkdir -p app/build/outputs/apk/release
-          cp "$APK_SRC" app/build/outputs/apk/release/MyatoMusic.apk 2>/dev/null || true
-
-          # Gerar checksum SHA-256
           cd release-artifacts
           sha256sum MyatoMusic.apk > MyatoMusic.apk.sha256
-          echo "=== SHA-256 HASH ==="
-          cat MyatoMusic.apk.sha256
-          echo "MyatoMusic.apk pronto para distribuição ($APK_SIZE)!"
+          SHA256_HASH=$(awk '{print $1}' MyatoMusic.apk.sha256)
 
-      - name: 8. Publicar Artefato da Compilação
-        uses: actions/upload-artifact@v4
+          echo "apk_size=${APK_SIZE_HR}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256_HASH}" >> "$GITHUB_OUTPUT"
+          echo "=== VALIDAÇÃO CONCLUÍDA: MyatoMusic.apk (${APK_SIZE_HR}) | SHA-256: ${SHA256_HASH} ==="
+
+      - name: 9. Publicar Artefato no GitHub Actions
+        uses: actions/upload-artifact@v6
         with:
-          name: MyatoMusic-APK
+          name: MyatoMusic-APK-${{ steps.release_meta.outputs.tag_name }}
           path: |
             release-artifacts/MyatoMusic.apk
             release-artifacts/MyatoMusic.apk.sha256
           if-no-files-found: error
 
-      - name: 9. Determinar Versão e Changelog
-        id: release_meta
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG_NAME="${{ github.event.inputs.version_tag }}"
-          elif [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG_NAME="${GITHUB_REF#refs/tags/}"
-          else
-            TAG_NAME="v1.0.0"
-          fi
-          if [ -z "$TAG_NAME" ]; then
-            TAG_NAME="v1.0.0"
-          fi
-          BUILD_DATE=$(date -u +"%d/%m/%Y %H:%M UTC")
-          echo "tag_name=${TAG_NAME}" >> $GITHUB_OUTPUT
-          echo "build_date=${BUILD_DATE}" >> $GITHUB_OUTPUT
-
-      - name: 10. Publicar no GitHub Releases
+      - name: 10. Publicar Nova Versão no GitHub Releases
         if: github.event_name == 'push' || github.event.inputs.create_release == true
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release_meta.outputs.tag_name }}
           name: MyatoMusic ${{ steps.release_meta.outputs.tag_name }} — Anime Edition
@@ -167,21 +265,27 @@ jobs:
             release-artifacts/MyatoMusic.apk.sha256
           body: |
             ## 🥊 MyatoMusic — Anime Edition (${{ steps.release_meta.outputs.tag_name }})
-            
-            **Data da Compilação:** ${{ steps.release_meta.outputs.build_date }}
-            **Nome do Pacote:** `com.aistudio.myatomusic.akqzwt`
-            
-            ### ✨ Recursos e Funcionalidades Principais:
-            - 🎭 **20 Temas de Anime Exclusivos:** The Boxer (Yu - Tema Principal), Solo Leveling, Jujutsu Kaisen, Demon Slayer, Attack on Titan, Naruto, One Piece, Bleach, Chainsaw Man, Dragon Ball, Death Note, Hunter x Hunter, Frieren, My Hero Academia, Tokyo Ghoul, One Punch Man, Blue Lock, Black Clover, Ranma ½ e The Apothecary Diaries.
-            - 📱 **Troca Automática do Ícone do Aplicativo:** Sistema nativo com 20 `activity-alias` e `PackageManager` que atualiza o ícone real do app na tela inicial do celular conforme o anime ativo.
-            - 🎚️ **Equalizador DSP de 5 Bandas:** Bandas em 60Hz, 230Hz, 910Hz, 3.6kHz e 14kHz com Bass Boost dinâmico e 3D Virtualizer.
-            - 🌊 **Processador de Reverb em Tempo Real:** 9 presets acústicos (Room, Studio, Hall, Cathedral, Plate, Arena, Vocal, Ambient, Custom) com alternância comparativa A/B.
-            - 🎵 **Músicas Demo Inclusas + Leitor Local:** 4 faixas embutidas inspiradas em The Boxer, Solo Leveling, Jujutsu Kaisen e Frieren, além de scanner completo de arquivos locais (MP3, WAV, FLAC, AAC, OGG).
-            - 💾 **Persistência Local Robusta com Room:** Playlists, histórico de reprodução, favoritos e preferências salvas com segurança no banco SQLite local.
-            
+
+            - **Versão do App:** `${{ steps.release_meta.outputs.version_name }}` (Build `#${{ steps.release_meta.outputs.version_code }}`)
+            - **Data da Compilação:** ${{ steps.release_meta.outputs.build_date }}
+            - **Pacote Android:** `com.aistudio.myatomusic.akqzwt`
+            - **Arquitetura:** APK Universal (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`)
+            - **Tamanho:** ${{ steps.apk_verify.outputs.apk_size }}
+            - **Assinatura:** ${{ steps.signing_setup.outputs.signing_label }}
+            - **SHA-256:** `${{ steps.apk_verify.outputs.sha256 }}`
+
             ---
+
+            ### ✨ Recursos Incluídos nesta Versão:
+            - 🎭 **20 Temas de Anime Exclusivos:** The Boxer (Yu — tema padrão), Solo Leveling, Jujutsu Kaisen, Demon Slayer, Attack on Titan, Naruto, One Piece, Bleach, Chainsaw Man, Dragon Ball, Death Note, Hunter x Hunter, Frieren, My Hero Academia, Tokyo Ghoul, One Punch Man, Blue Lock, Black Clover, Ranma ½ e The Apothecary Diaries.
+            - 📱 **Troca Automática do Ícone no Launcher:** Sistema nativo com 20 `activity-alias` para alterar o ícone real do app instalado no Android.
+            - 🎚️ **Equalizador DSP de 5 Bandas & Reverb Effects:** Controle real de frequências, Bass Boost, Virtualizador 3D e 9 modos acústicos com comparação A/B.
+            - 🎵 **Player 100% Offline & Room Database:** Músicas demo embutidas, scanner local de áudio, playlists, curtidas e histórico persistido no aparelho.
+
+            ---
+
             ### 📥 Download Direto:
-            - 📲 **APK Instalável:** [Baixar MyatoMusic.apk](https://github.com/${{ github.repository }}/releases/latest/download/MyatoMusic.apk)
-            - 🔐 **Verificação SHA-256:** `MyatoMusic.apk.sha256` incluso nos anexos da release.
+            - 📲 **[Baixar MyatoMusic.apk (${{ steps.release_meta.outputs.tag_name }})](https://github.com/${{ github.repository }}/releases/latest/download/MyatoMusic.apk)**
+            - 🔐 **Integridade:** Confira o arquivo `MyatoMusic.apk.sha256` anexo.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

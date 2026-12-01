@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/myatodev/myatomusic/actions/workflows/android-release.yml"><img src="https://img.shields.io/github/actions/workflow/status/myatodev/myatomusic/android-release.yml?branch=main&label=Build%20Status&style=for-the-badge" alt="Build Status" /></a>
-  <img src="https://img.shields.io/badge/Versão-v1.0.0-E50914?style=for-the-badge" alt="Versão Atual" />
+  <a href="https://github.com/myatodev/myatomusic/releases/latest"><img src="https://img.shields.io/github/v/release/myatodev/myatomusic?label=Vers%C3%A3o%20Atual&color=E50914&style=for-the-badge" alt="Versão Atual" /></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024%2B)-00C853?style=for-the-badge&logo=android" alt="Android" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4D7CFF?style=for-the-badge" alt="Compose" />
   <img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-blue?style=for-the-badge" alt="Licença" />
@@ -119,10 +119,10 @@ cd myatomusic
 ### 2. Compilar Localmente (Debug ou Release)
 ```bash
 # Compilar APK de desenvolvimento:
-gradle :app:assembleDebug
+./gradlew :app:assembleDebug
 
 # Compilar APK de release:
-gradle :app:assembleRelease
+./gradlew :app:assembleRelease
 ```
 O APK compilado estará localizado em:
 `app/build/outputs/apk/release/app-release.apk` ou `app/build/outputs/apk/debug/app-debug.apk`.
@@ -151,10 +151,23 @@ O workflow do GitHub Actions será disparado, compilará o aplicativo, gerará o
 
 ## 📱 Instalação no Dispositivo Android
 
-1. Baixe o arquivo [`MyatoMusic.apk`](https://github.com/myatodev/myatomusic/releases/latest/download/MyatoMusic.apk).
+1. Baixe o arquivo [`MyatoMusic.apk`](https://github.com/myatodev/myatomusic/releases/latest/download/MyatoMusic.apk) diretamente da [versão mais recente no GitHub Releases](https://github.com/myatodev/myatomusic/releases/latest).
 2. Abra o arquivo `.apk` baixado no gerenciador de arquivos do celular.
 3. Se solicitado, autorize a instalação de fontes desconhecidas para o navegador ou gerenciador de arquivos.
 4. Toque em **Instalar** e aproveite sua experiência musical com os melhores temas de anime!
+
+---
+
+## 📋 Histórico de Atualizações
+
+As novas versões são publicadas e versionadas automaticamente pelo GitHub Actions, preservando o histórico completo na [página de Releases](https://github.com/myatodev/myatomusic/releases).
+
+- **v1.0.x (Releases Automáticas):**
+  - Pipeline CI/CD corrigido com configuração nativa do Android SDK 36, Gradle 9.3.1, testes unitários automáticos e verificação de assinatura via `apksigner`.
+  - Geração de APK Universal Release (`MyatoMusic.apk`) com hash de verificação `SHA-256` e publicação automática no GitHub Releases.
+- **v1.0.0 (Lançamento Inicial):**
+  - Identidade visual principal *The Boxer (Yu)*, catálogo com 20 temas de anime e troca automática do ícone do aplicativo no Android.
+  - Player 100% offline com equalizador de 5 bandas, reverb DSP com 9 presets, playlists ilimitadas, músicas curtidas e persistência local via Room Database.
 
 ---
 
